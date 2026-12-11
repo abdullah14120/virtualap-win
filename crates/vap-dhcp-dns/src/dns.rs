@@ -94,15 +94,16 @@ impl DnsServerHandle {
                                 }
                             }
 
-                            // 2. قراءة حالة محول الـ Upstream/VPN الحالي
-                            let bind_ip = match up_bind.read().map(|g| g.clone()) {
-                                Ok(DnsUpstreamBind::Active(ip)) => ip,
-                                Ok(DnsUpstreamBind::Disconnected) => {
+// 2. قراءة حالة محول الـ Upstream/VPN الحالي (إسقاط القفل قبل أي await)
+                            let upstream_state = up_bind.read().ok().map(|g| g.clone());
+                            let bind_ip = match upstream_state {
+                                Some(DnsUpstreamBind::Active(ip)) => ip,
+                                Some(DnsUpstreamBind::Disconnected) => {
                                     let reply = build_error_reply(&query, 2); // SERVFAIL
                                     let _ = sock_c.send_to(&reply, peer).await;
                                     return;
                                 }
-                                Err(_) => None,
+                                None => None,
                             };
 
                             // 3. تمرير الاستعلام إلى خوادم -d بالتتابع مع مهلة 2 ثانية
