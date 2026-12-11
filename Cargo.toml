@@ -4,6 +4,8 @@ members = [
     "crates/vap-core",
     "crates/vap-radio",
     "crates/vap-net",
+    "crates/vap-firewall",
+    "crates/vap-dhcp-dns",
 ]
 
 [workspace.package]
@@ -15,4 +17,5 @@ license = "GPL-3.0-or-later"
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 chrono = "0.4"
+tokio = { version = "1.41", features = ["net", "rt-multi-thread", "sync", "time", "macros"] }
 windows = "0.58"
