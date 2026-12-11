@@ -7,6 +7,7 @@ members = [
     "crates/vap-firewall",
     "crates/vap-dhcp-dns",
     "crates/vap-nat",
+    "crates/vap-cli",
 ]
 
 [workspace.package]
@@ -17,7 +18,8 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 chrono = "0.4"
 dashmap = "6.1"
-tokio = { version = "1.41", features = ["net", "rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1.41", features = ["net", "rt-multi-thread", "sync", "time", "macros", "io-util", "signal"] }
 windows = "0.58"
