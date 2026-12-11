@@ -1,0 +1,17 @@
+[package]
+name = "vap-radio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+vap-core = { path = "../vap-core" }
+windows = { workspace = true, features = [
+    "Foundation",
+    "Devices_WiFiDirect",
+    "Security_Credentials",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_System_Com",
+] }
