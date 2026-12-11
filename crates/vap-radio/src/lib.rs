@@ -48,7 +48,7 @@ pub struct RadioCaps {
 /// كائن يمثّل نقطة الاتصال النشطة؛ إتلافه (Drop) يوقف البث تلقائياً
 pub struct RadioAp {
     publisher: WiFiDirectAdvertisementPublisher,
-    status_token: i64,
+    status_token: EventRegistrationToken,
     active: bool,
 }
 
