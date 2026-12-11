@@ -1,0 +1,186 @@
+name: Build & Release VirtualAP (Windows x64)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional version label for manual build (e.g. 0.1.0-dev)"
+        required: false
+        default: "dev"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGET_TRIPLE: x86_64-pc-windows-msvc
+  WINDIVERT_VERSION: "2.2.2-A"
+
+jobs:
+  build-windows:
+    name: Windows x64 (MSVC + WinDivert)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET_TRIPLE }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace --locked
+
+      - name: Build virtualap.exe (Release)
+        run: cargo build --release -p vap-cli --target ${{ env.TARGET_TRIPLE }}
+
+      - name: Determine release version
+        id: meta
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/*") {
+            $ver = $env:GITHUB_REF_NAME
+          } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
+            $ver = "${{ github.event.inputs.release_version }}"
+          } else {
+            $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+            $ver = "dev-$shortSha"
+          }
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          echo "zip_name=VirtualAP-Windows-x64-$ver.zip" >> $env:GITHUB_OUTPUT
+
+      - name: Download & extract WinDivert ${{ env.WINDIVERT_VERSION }} (x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:WINDIVERT_VERSION
+          $zipPath = Join-Path $env:RUNNER_TEMP "WinDivert-$ver.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "WinDivert-extract"
+
+          $urls = @(
+            "https://github.com/basil00/WinDivert/releases/download/v$ver/WinDivert-$ver.zip",
+            "https://reqrypt.org/download/WinDivert-$ver.zip"
+          )
+
+          $downloaded = $false
+          foreach ($url in $urls) {
+            try {
+              Write-Host "Downloading WinDivert from $url ..."
+              Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+              $downloaded = $true
+              break
+            } catch {
+              Write-Warning "Failed from $url : $_"
+            }
+          }
+
+          if (-not $downloaded) {
+            throw "Could not download WinDivert-$ver.zip from any mirror."
+          }
+
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          $dll = Get-ChildItem -Path $extractDir -Recurse -Filter "WinDivert.dll" |
+            Where-Object { $_.Directory.Name -eq "x64" } |
+            Select-Object -First 1
+          $sys = Get-ChildItem -Path $extractDir -Recurse -Filter "WinDivert64.sys" |
+            Where-Object { $_.Directory.Name -eq "x64" } |
+            Select-Object -First 1
+          $wdLicense = Get-ChildItem -Path $extractDir -Recurse -Filter "LICENSE" |
+            Select-Object -First 1
+
+          if (-not $dll -or -not $sys) {
+            throw "Missing x64/WinDivert.dll or x64/WinDivert64.sys in downloaded archive."
+          }
+
+          New-Item -ItemType Directory -Path "dist\stage" -Force | Out-Null
+          Copy-Item $dll.FullName -Destination "dist\stage\WinDivert.dll"
+          Copy-Item $sys.FullName -Destination "dist\stage\WinDivert64.sys"
+          if ($wdLicense) {
+            Copy-Item $wdLicense.FullName -Destination "dist\stage\LICENSE-WinDivert.txt"
+          }
+
+      - name: Assemble portable release bundle & verify CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "dist\stage"
+          $exeSrc = "target\$env:TARGET_TRIPLE\release\virtualap.exe"
+
+          if (-not (Test-Path $exeSrc)) {
+            throw "Built binary not found at $exeSrc"
+          }
+
+          Copy-Item $exeSrc -Destination "$stage\virtualap.exe"
+          if (Test-Path "LICENSE") {
+            Copy-Item "LICENSE" -Destination "$stage\LICENSE.txt"
+          }
+
+          # ملف إرشادي سريع داخل الحزمة
+          @"
+          VirtualAP for Windows (${{ steps.meta.outputs.version }})
+          =========================================================
+          Requirements:
+          - Windows 10/11 x64 with Wi-Fi adapter supporting Wi-Fi Direct SoftAP
+          - Run terminal as Administrator
+          - Keep virtualap.exe, WinDivert.dll, and WinDivert64.sys in the same folder
+
+          Quick Start (Admin PowerShell):
+            .\virtualap.exe interfaces
+            .\virtualap.exe start -s "MyRouter" -p "StrongPass123" -g 10.77.0.1 -T 1 --save
+            .\virtualap.exe status
+            .\virtualap.exe clients
+            .\virtualap.exe stop
+          "@ | Set-Content -Path "$stage\README-QuickStart.txt" -Encoding UTF8
+
+          # اختبار دخاني سريع للتأكد من سلامة الملف التنفيذي
+          & "$stage\virtualap.exe" help | Out-Host
+          if ($LASTEXITCODE -ne 0) {
+            throw "virtualap.exe help exited with code $LASTEXITCODE"
+          }
+
+          New-Item -ItemType Directory -Path "dist\release" -Force | Out-Null
+          $zipOut = "dist\release\${{ steps.meta.outputs.zip_name }}"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipOut -CompressionLevel Optimal -Force
+
+          # توليد بصمة SHA256 للحزمة وللملف التنفيذي
+          $hashes = @(
+            Get-FileHash -Path $zipOut -Algorithm SHA256
+            Get-FileHash -Path "$stage\virtualap.exe" -Algorithm SHA256
+            Get-FileHash -Path "$stage\WinDivert.dll" -Algorithm SHA256
+            Get-FileHash -Path "$stage\WinDivert64.sys" -Algorithm SHA256
+          )
+          $hashes | ForEach-Object {
+            "$($_.Hash.ToLower())  $([System.IO.Path]::GetFileName($_.Path))"
+          } | Set-Content -Path "dist\release\SHA256SUMS.txt" -Encoding ASCII
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VirtualAP-Windows-x64-${{ steps.meta.outputs.version }}
+          path: |
+            dist/release/${{ steps.meta.outputs.zip_name }}
+            dist/release/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/release/${{ steps.meta.outputs.zip_name }}
+            dist/release/SHA256SUMS.txt
