@@ -1,0 +1,15 @@
+[package]
+name = "vap-dhcp-dns"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tokio.workspace = true
+vap-core = { path = "../vap-core" }
+vap-net = { path = "../vap-net" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+] }
