@@ -8,6 +8,7 @@ members = [
     "crates/vap-dhcp-dns",
     "crates/vap-nat",
     "crates/vap-cli",
+    "crates/vap-gui",
 ]
 
 [workspace.package]
