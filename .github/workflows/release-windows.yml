@@ -42,10 +42,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run workspace unit tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace
 
-      - name: Build virtualap.exe (Release)
-        run: cargo build --release -p vap-cli --target ${{ env.TARGET_TRIPLE }}
+      - name: Build virtualap.exe and virtualap-gui.exe (Release)
+        run: cargo build --release -p vap-cli -p vap-gui --target ${{ env.TARGET_TRIPLE }}
 
       - name: Determine release version
         id: meta
@@ -119,12 +119,13 @@ jobs:
           $ErrorActionPreference = "Stop"
           $stage = "dist\stage"
           $exeSrc = "target\$env:TARGET_TRIPLE\release\virtualap.exe"
+          $guiSrc = "target\$env:TARGET_TRIPLE\release\virtualap-gui.exe"
 
-          if (-not (Test-Path $exeSrc)) {
-            throw "Built binary not found at $exeSrc"
-          }
+          if (-not (Test-Path $exeSrc)) { throw "Built CLI not found at $exeSrc" }
+          if (-not (Test-Path $guiSrc)) { throw "Built GUI not found at $guiSrc" }
 
           Copy-Item $exeSrc -Destination "$stage\virtualap.exe"
+          Copy-Item $guiSrc -Destination "$stage\virtualap-gui.exe"
           if (Test-Path "LICENSE") {
             Copy-Item "LICENSE" -Destination "$stage\LICENSE.txt"
           }
