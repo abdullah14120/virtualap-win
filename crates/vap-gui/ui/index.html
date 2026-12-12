@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VirtualAP — Windows Router</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- الشريط الجانبي -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">AP</div>
+        <div>
+          <div class="brand-title">VirtualAP</div>
+          <div class="brand-sub" data-i18n="subtitle">راوتر ويندوز الذكي</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="dashboard" data-i18n="tab_dashboard">لوحة التحكم</button>
+        <button class="nav-btn" data-tab="devices">
+          <span data-i18n="tab_devices">الأجهزة والحماية</span>
+          <span class="badge" id="nav-clients-count">0</span>
+        </button>
+        <button class="nav-btn" data-tab="logs" data-i18n="tab_logs">سجل التشغيل</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="btn-ghost full" id="btn-lang">English / عربي</button>
+      </div>
+    </aside>
+
+    <!-- المحتوى الرئيسي -->
+    <main class="content">
+      <!-- شريط الحالة العلوي -->
+      <section class="card status-card" id="status-card">
+        <div class="card-header">
+          <div class="status-title-wrap">
+            <h1 id="active-ssid">VirtualAP</h1>
+            <button class="btn-icon" id="btn-qr" title="Wi-Fi QR Code">QR</button>
+          </div>
+          <span class="status-pill stopped" id="status-pill" data-i18n="state_stopped">متوقف</span>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric">
+            <span class="metric-label" data-i18n="lbl_gateway">البوابة (Gateway)</span>
+            <span class="metric-value mono" id="stat-gateway">192.168.42.1</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label" data-i18n="lbl_upstream_now">مصدر الإنترنت النشط</span>
+            <span class="metric-value mono" id="stat-upstream">—</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label" data-i18n="lbl_clients">الأجهزة المتصلة</span>
+            <span class="metric-value mono" id="stat-clients">0</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label" data-i18n="lbl_started">وقت التشغيل</span>
+            <span class="metric-value mono" id="stat-started">—</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- تبويب 1: لوحة التحكم والإعدادات -->
+      <section class="tab-panel active" id="tab-dashboard">
+        <div class="card">
+          <div class="card-header">
+            <h2 data-i18n="sec_network">إعدادات الشبكة والبوابة</h2>
+            <button class="btn-ghost" id="btn-save-only" data-i18n="btn_save">حفظ الإعدادات</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="inp-ssid" data-i18n="f_ssid">اسم الشبكة (SSID)</label>
+              <input id="inp-ssid" type="text" maxlength="32" placeholder="MyRouter" />
+            </div>
+
+            <div class="field">
+              <label for="inp-pass" data-i18n="f_pass">كلمة المرور (8–63 حرفاً)</label>
+              <div class="input-row">
+                <input id="inp-pass" type="password" maxlength="63" placeholder="StrongPass123" />
+                <button class="btn-ghost" type="button" id="btn-toggle-pass">👁</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="inp-gw" data-i18n="f_gw">عنوان البوابة الثابت (Static Gateway)</label>
+              <input id="inp-gw" class="mono" type="text" placeholder="192.168.42.1" />
+            </div>
+
+            <div class="field">
+              <label for="inp-dns" data-i18n="f_dns">خوادم الـ DNS (مفصولة بفاصلة)</label>
+              <input id="inp-dns" class="mono" type="text" placeholder="1.1.1.1,8.8.8.8" />
+            </div>
+
+            <div class="field">
+              <label for="sel-upstream" data-i18n="f_upstream">مصدر الإنترنت / VPN (Upstream)</label>
+              <div class="input-row">
+                <select id="sel-upstream">
+                  <option value="auto">auto (تلقائي)</option>
+                </select>
+                <button class="btn-ghost" type="button" id="btn-refresh-ifaces" title="تحديث المحولات">↻</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="inp-upstream-custom" data-i18n="f_upstream_custom">أو قائمة Kill-Switch مخصصة (-o)</label>
+              <input id="inp-upstream-custom" class="mono" type="text" placeholder="WireGuard,Ethernet" />
+            </div>
+          </div>
+
+          <div class="toggles-row">
+            <label class="switch-card">
+              <div>
+                <div class="switch-title" data-i18n="f_ttl">تعديل TTL إلى 64 (TTL Fix)</div>
+                <div class="switch-desc" data-i18n="f_ttl_desc">إخفاء مشاركة الإنترنت عن مزوّد الخدمة عبر WinDivert</div>
+              </div>
+              <input type="checkbox" id="chk-ttl" />
+            </label>
+
+            <label class="switch-card">
+              <div>
+                <div class="switch-title" data-i18n="f_band">النطاق الترددي المفضّل</div>
+                <div class="switch-desc" data-i18n="f_band_desc">تفضيل 2.4 GHz أو 5 GHz حسب دعم بطاقة الواي فاي</div>
+              </div>
+              <select id="sel-band" class="compact-select">
+                <option value="2">2.4 GHz</option>
+                <option value="5">5 GHz</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <!-- شريط التحكم السفلي (Action Pill) -->
+        <div class="action-pill">
+          <button class="btn-action primary" id="btn-start" data-i18n="btn_start">تشغيل نقطة الاتصال</button>
+          <button class="btn-action secondary" id="btn-restart" data-i18n="btn_restart">إعادة التشغيل</button>
+          <button class="btn-action danger" id="btn-stop" data-i18n="btn_stop">إيقاف</button>
+        </div>
+
+        <div class="toast" id="toast" hidden></div>
+      </section>
+
+      <!-- تبويب 2: الأجهزة المتصلة وقوائم الحظر -->
+      <section class="tab-panel" id="tab-devices">
+        <div class="card">
+          <div class="card-header">
+            <h2 data-i18n="sec_connected">الأجهزة المتصلة حالياً</h2>
+            <button class="btn-ghost" id="btn-refresh-clients" data-i18n="btn_refresh">تحديث</button>
+          </div>
+          <div id="clients-list" class="list-stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 data-i18n="sec_access">التحكم بالوصول (MAC Filter)</h2>
+            <label class="inline-switch">
+              <span data-i18n="lbl_allow_only">السماح للمصرّح لهم فقط (Allow-Only)</span>
+              <input type="checkbox" id="chk-allow-only" />
+            </label>
+          </div>
+
+          <div class="mac-add-row">
+            <input id="inp-mac" class="mono" type="text" placeholder="aa:bb:cc:dd:ee:01" />
+            <input id="inp-mac-name" type="text" placeholder="اسم اختياري (مثلاً phone)" />
+            <button class="btn-action danger compact" id="btn-add-block" data-i18n="btn_block">حظر</button>
+            <button class="btn-action primary compact" id="btn-add-allow" data-i18n="btn_allow">سماح</button>
+          </div>
+
+          <div class="two-cols">
+            <div>
+              <h3 class="sub-heading danger-text" data-i18n="sec_blocked">المحظورون (Blocklist)</h3>
+              <div id="blocked-list" class="list-stack"></div>
+            </div>
+            <div>
+              <h3 class="sub-heading primary-text" data-i18n="sec_allowed">المسموحون (Allowlist)</h3>
+              <div id="allowed-list" class="list-stack"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- تبويب 3: السجل الحي -->
+      <section class="tab-panel" id="tab-logs">
+        <div class="card logs-card">
+          <div class="card-header">
+            <h2 data-i18n="sec_logs">سجل المحرك (logs/ap.log)</h2>
+            <div class="log-actions">
+              <button class="btn-ghost" id="btn-refresh-logs" data-i18n="btn_refresh">تحديث</button>
+              <button class="btn-ghost" id="btn-copy-logs" data-i18n="btn_copy">نسخ</button>
+              <button class="btn-ghost" id="btn-clear-logs" data-i18n="btn_clear">مسح</button>
+            </div>
+          </div>
+          <div class="console mono" id="log-console"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- نافذة Wi-Fi QR Code -->
+  <div class="modal-backdrop" id="qr-modal" hidden>
+    <div class="modal-card">
+      <div class="card-header">
+        <h2 data-i18n="qr_title">رمز الاتصال السريع (Wi-Fi QR)</h2>
+        <button class="btn-ghost" id="btn-close-qr">✕</button>
+      </div>
+      <div class="qr-plate" id="qr-plate"></div>
+      <div class="qr-meta mono" id="qr-meta"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
