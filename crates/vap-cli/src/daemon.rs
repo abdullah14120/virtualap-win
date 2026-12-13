@@ -54,14 +54,14 @@ struct BootLogger {
 
 impl BootLogger {
     fn new(paths: &VapPaths, foreground: bool) -> Self {
-        // تفريغ logs/ap.log مع كل بدء تشغيل جديد كما في VirtualAP
-        let _ = fs::write(&paths.ap_log, "");
-        Self {
-            log_path: paths.ap_log.clone(),
-            foreground,
-            lines: Vec::new(),
-        }
+    rotate_log_files(&paths.ap_log, 3);
+
+    Self {
+        log_path: paths.ap_log.clone(),
+        foreground,
+        lines: Vec::new(),
     }
+}
 
     fn log(&mut self, line: impl Into<String>) {
         let s = line.into();
@@ -91,6 +91,46 @@ impl BootLogger {
         }
     }
 }
+
+/// تدوير ملف السجل بأفضل جهد (best-effort): يحتفظ بـ `keep` نسخ سابقة.
+/// لا يمنع فشل التدوير (مثلًا بسبب ملف مقفل على Windows) تشغيل النقطة.
+fn rotate_log_files(path: &std::path::Path, keep: usize) {
+    if keep == 0
+        || !path.exists()
+            && (1..=keep).all(|index| !rotated_log_path(path, index).exists())
+    {
+        return;
+    }
+
+    // يُحذف الأقدم أولاً لأن rename على Windows لا يستبدل ملفًا موجودًا باعتمادية.
+    let oldest = rotated_log_path(path, keep);
+    let _ = fs::remove_file(oldest);
+
+    for index in (1..keep).rev() {
+        let source = rotated_log_path(path, index);
+        if source.exists() {
+            let destination = rotated_log_path(path, index + 1);
+            let _ = fs::remove_file(&destination);
+            let _ = fs::rename(source, destination);
+        }
+    }
+
+    if path.exists() {
+        let first_backup = rotated_log_path(path, 1);
+        let _ = fs::remove_file(&first_backup);
+        let _ = fs::rename(path, first_backup);
+    }
+}
+
+fn rotated_log_path(path: &std::path::Path, index: usize) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "ap.log".to_string());
+
+    path.with_file_name(format!("{file_name}.{index}"))
+}
+
 
 /// تشغيل العملية الخلفية الكاملة (تُستدعى إما في `--foreground` أو عبر `__daemon`)
 pub async fn run_daemon(
@@ -572,5 +612,49 @@ fn write_start_result(
         if fs::write(&tmp, json).is_ok() {
             let _ = fs::rename(&tmp, &p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_paths() -> VapPaths {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        VapPaths::from_base(std::env::temp_dir().join(format!(
+            "virtualap-log-test-{}-{nonce}",
+            std::process::id()
+        )))
+    }
+
+    #[test]
+    fn logger_preserves_three_previous_boots() {
+        let paths = test_paths();
+        paths.ensure_dirs().unwrap();
+
+        for boot in 0..5 {
+            let mut logger = BootLogger::new(&paths, false);
+            logger.log(format!("boot-{boot}"));
+        }
+
+        assert!(fs::read_to_string(&paths.ap_log)
+            .unwrap()
+            .contains("boot-4"));
+        assert!(fs::read_to_string(rotated_log_path(&paths.ap_log, 1))
+            .unwrap()
+            .contains("boot-3"));
+        assert!(fs::read_to_string(rotated_log_path(&paths.ap_log, 2))
+            .unwrap()
+            .contains("boot-2"));
+        assert!(fs::read_to_string(rotated_log_path(&paths.ap_log, 3))
+            .unwrap()
+            .contains("boot-1"));
+        assert!(!rotated_log_path(&paths.ap_log, 4).exists());
+
+        let _ = fs::remove_dir_all(paths.base_dir);
     }
 }
