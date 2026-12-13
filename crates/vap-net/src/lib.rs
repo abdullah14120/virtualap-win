@@ -203,27 +203,55 @@ pub fn list_upstream_interfaces() -> Result<Vec<UpstreamInterface>> {
     Ok(out)
 }
 
-/// فحص تعارض نطاق البوابة /24 مع أي محول نشط آخر على النظام
-pub fn check_subnet_collision(gateway: Ipv4Addr, ignore_if_index: Option<u32>) -> Result<()> {
+/// يفصل التعارض القاتل على محول نشط عن التعارض المحتمل على محول متوقف.
+pub fn inspect_subnet_collision(
+    gateway: Ipv4Addr,
+    ignore_if_index: Option<u32>,
+) -> Result<Vec<String>> {
+    let adapters = list_all_adapters()?;
+    inspect_subnet_collision_in(&adapters, gateway, ignore_if_index)
+}
+
+fn inspect_subnet_collision_in(
+    adapters: &[NetAdapter],
+    gateway: Ipv4Addr,
+    ignore_if_index: Option<u32>,
+) -> Result<Vec<String>> {
     let target_prefix = &gateway.octets()[..3];
-    for adapter in list_all_adapters()? {
-        if !adapter.is_up || is_virtual_ap_adapter(&adapter) {
+    let mut warnings = Vec::new();
+
+    for adapter in adapters {
+        if is_virtual_ap_adapter(adapter) || Some(adapter.if_index) == ignore_if_index {
             continue;
         }
-        if Some(adapter.if_index) == ignore_if_index {
-            continue;
-        }
+
         for ip in &adapter.ipv4_addrs {
-            if &ip.octets()[..3] == target_prefix {
+            if &ip.octets()[..3] != target_prefix {
+                continue;
+            }
+
+            if adapter.is_up {
                 return Err(NetError::SubnetCollision {
                     gateway,
-                    adapter: adapter.friendly_name,
+                    adapter: adapter.friendly_name.clone(),
                     existing_ip: *ip,
                 });
             }
+
+            warnings.push(format!(
+                "Gateway {gateway}/24 also exists on inactive adapter '{}' ({existing_ip}); routing may conflict if that adapter reconnects",
+                adapter.friendly_name,
+                existing_ip = ip
+            ));
         }
     }
-    Ok(())
+
+    Ok(warnings)
+}
+
+/// واجهة التوافق للاستدعاءات القديمة؛ تتجاهل التحذيرات غير القاتلة.
+pub fn check_subnet_collision(gateway: Ipv4Addr, ignore_if_index: Option<u32>) -> Result<()> {
+    inspect_subnet_collision(gateway, ignore_if_index).map(|_| ())
 }
 
 /// انتظار ظهور وتفعيل محول Microsoft Wi-Fi Direct Virtual Adapter باستخدام NotifyIpInterfaceChange
@@ -453,4 +481,76 @@ unsafe fn pwstr_to_string(ptr: PWSTR) -> String {
         return String::new();
     }
     PCWSTR(ptr.0).to_string().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod subnet_tests {
+    use super::*;
+
+    fn adapter(name: &str, ip: Ipv4Addr, is_up: bool) -> NetAdapter {
+        NetAdapter {
+            if_index: 10,
+            luid_value: 0,
+            friendly_name: name.to_string(),
+            description: "Test Ethernet Adapter".to_string(),
+            if_type: 6,
+            is_up,
+            mac: None,
+            ipv4_addrs: vec![ip],
+        }
+    }
+
+    #[test]
+    fn inactive_collision_produces_warning_not_error() {
+        let adapters = vec![adapter(
+            "Docker NAT",
+            Ipv4Addr::new(192, 168, 42, 2),
+            false,
+        )];
+
+        let warnings = inspect_subnet_collision_in(
+            &adapters,
+            Ipv4Addr::new(192, 168, 42, 1),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("Docker NAT"));
+    }
+
+    #[test]
+    fn active_collision_remains_fatal() {
+        let adapters = vec![adapter(
+            "Docker NAT",
+            Ipv4Addr::new(192, 168, 42, 2),
+            true,
+        )];
+
+        assert!(matches!(
+            inspect_subnet_collision_in(
+                &adapters,
+                Ipv4Addr::new(192, 168, 42, 1),
+                None,
+            ),
+            Err(NetError::SubnetCollision { .. })
+        ));
+    }
+
+    #[test]
+    fn different_subnet_is_accepted() {
+        let adapters = vec![adapter(
+            "Ethernet",
+            Ipv4Addr::new(192, 168, 1, 10),
+            true,
+        )];
+
+        assert!(inspect_subnet_collision_in(
+            &adapters,
+            Ipv4Addr::new(192, 168, 42, 1),
+            None,
+        )
+        .unwrap()
+        .is_empty());
+    }
 }
