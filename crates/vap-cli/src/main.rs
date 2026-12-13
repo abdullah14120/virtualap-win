@@ -226,43 +226,77 @@ async fn stop_existing_daemon(paths: &VapPaths) -> Result<(), String> {
 }
 
 async fn cmd_status(paths: &VapPaths) -> u8 {
-    if let Ok(Some(IpcResponse::Status(s))) = send_request(&IpcRequest::Status).await {
-        println!("running=1");
-        println!("mode=routed");
-        println!("dnsmasq=running");
-        println!("clients={}", s.clients);
-        println!("width={}", s.width);
-        println!("security={}", s.security);
-        println!("ssid={}", s.ssid);
-        println!("band={}", s.band);
-        println!("channel={}", s.channel);
-        println!("gateway={}", s.gateway);
-        println!("started={}", s.started);
-        println!("upstream={}", s.upstream);
-        println!("upstream_iface={}", s.upstream_iface);
-        println!("upstream_table={}", s.upstream_table);
-        println!("dns_servers={}", s.dns_servers);
-        return 0;
-    }
-
-    // النقطة متوقفة -> قراءة البوابة المهيأة من ap.conf
-    let mut opts = VapOpts::default();
-    let _ = opts.load_conf(&paths.ap_conf);
-    println!("running=0");
-    println!("mode=routed");
-    println!("dnsmasq=dead");
-    println!("clients=0");
-    println!("gateway={}", opts.ip_gw);
-    0
-}
-
-async fn cmd_clients() -> u8 {
-    if let Ok(Some(IpcResponse::Clients(rows))) = send_request(&IpcRequest::Clients).await {
-        for r in rows {
-            println!("{} {} {}", r.mac, r.ip, r.hostname);
+    match send_request(&IpcRequest::Status).await {
+        Ok(Some(IpcResponse::Status(status))) => {
+            println!("running=1");
+            println!("mode=routed");
+            println!("dnsmasq=running");
+            println!("clients={}", status.clients);
+            println!("width={}", status.width);
+            println!("security={}", status.security);
+            println!("ssid={}", status.ssid);
+            println!("band={}", status.band);
+            println!("channel={}", status.channel);
+            println!("gateway={}", status.gateway);
+            println!("started={}", status.started);
+            println!("upstream={}", status.upstream);
+            println!("upstream_iface={}", status.upstream_iface);
+            println!("upstream_table={}", status.upstream_table);
+            println!("dns_servers={}", status.dns_servers);
+            0
+        }
+        Ok(Some(IpcResponse::Error(message))) => {
+            log_error(&format!("Could not retrieve VirtualAP status: {message}"));
+            1
+        }
+        Ok(Some(_)) => {
+            log_error("VirtualAP daemon returned an unexpected response to 'status'");
+            1
+        }
+        Ok(None) => {
+            // التوقف الصحيح حالة معلوماتية ناجحة، وليس فشل IPC.
+            let mut opts = VapOpts::default();
+            let _ = opts.load_conf(&paths.ap_conf);
+            println!("running=0");
+            println!("mode=routed");
+            println!("dnsmasq=dead");
+            println!("clients=0");
+            println!("gateway={}", opts.ip_gw);
+            0
+        }
+        Err(message) => {
+            log_error(&format!("Could not query VirtualAP daemon: {message}"));
+            1
         }
     }
-    0
+}
+
+
+async fn cmd_clients() -> u8 {
+    match send_request(&IpcRequest::Clients).await {
+        Ok(Some(IpcResponse::Clients(rows))) => {
+            for row in rows {
+                println!("{} {} {}", row.mac, row.ip, row.hostname);
+            }
+            0
+        }
+        Ok(Some(IpcResponse::Error(message))) => {
+            log_error(&format!("Could not retrieve clients: {message}"));
+            1
+        }
+        Ok(Some(_)) => {
+            log_error("VirtualAP daemon returned an unexpected response to 'clients'");
+            1
+        }
+        Ok(None) => {
+            log_error("VirtualAP daemon is not running; cannot retrieve clients");
+            1
+        }
+        Err(message) => {
+            log_error(&format!("Could not retrieve clients: {message}"));
+            1
+        }
+    }
 }
 
 fn cmd_interfaces() -> u8 {
