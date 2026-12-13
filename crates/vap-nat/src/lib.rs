@@ -1,6 +1,7 @@
 pub mod engine;
 pub mod ffi;
 pub mod packet;
+pub mod responses;
 pub mod table;
 
 use std::net::Ipv4Addr;
