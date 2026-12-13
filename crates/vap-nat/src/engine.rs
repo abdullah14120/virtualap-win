@@ -473,7 +473,9 @@ fn run_outbound_loop(
                 }
 
                 let mut out_addr = WinDivertAddress::new_outbound(up.if_index);
-                lib.calc_checksums(pkt, &mut out_addr);
+                if !lib.calc_checksums(pkt, &mut out_addr) {
+    continue;
+}
                 let _ = net_handle.send(pkt, &out_addr);
 
                 // عولجت الحزمة كاملة، فلا تمر على معالجة Echo/TCP العامة.
@@ -488,7 +490,9 @@ fn run_outbound_loop(
         }
 
         let mut out_addr = WinDivertAddress::new_outbound(up.if_index);
-        lib.calc_checksums(pkt, &mut out_addr);
+        if !lib.calc_checksums(pkt, &mut out_addr) {
+    continue;
+}
         let _ = net_handle.send(pkt, &out_addr);
     }
 }
@@ -639,7 +643,9 @@ fn run_inbound_loop(
                 }
 
                 let mut out_addr = WinDivertAddress::new_outbound(ap_if_index);
-                lib.calc_checksums(pkt, &mut out_addr);
+                if !lib.calc_checksums(pkt, &mut out_addr) {
+    continue;
+}
                 let _ = net_handle.send(pkt, &out_addr);
             }
 
