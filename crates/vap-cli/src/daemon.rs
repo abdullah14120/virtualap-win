@@ -21,7 +21,7 @@ use vap_dhcp_dns::leases::{LeaseTable, MacPolicy, SharedLeaseTable, SharedMacPol
 use vap_firewall::FirewallGuard;
 use vap_nat::{NatConfig, NatEngine};
 use vap_net::{
-    check_subnet_collision, configure_static_gateway, read_arp_entries,
+    configure_static_gateway, inspect_subnet_collision, read_arp_entries,
     wait_for_virtual_ap_adapter,
 };
 use vap_radio::RadioAp;
@@ -169,14 +169,21 @@ pub async fn run_daemon(
         }
     };
 
-    // 2. فحص تعارض الشبكات الفرعية (/24)
-    logger.log(format!("Checking subnet collision for gateway {}/24...", cfg.gateway));
-    if let Err(e) = check_subnet_collision(cfg.gateway, None) {
-        let msg = e.to_string();
+// 2. فحص تعارض الشبكات الفرعية (/24)
+logger.log(format!("Checking subnet collision for gateway {}/24...", cfg.gateway));
+match inspect_subnet_collision(cfg.gateway, None) {
+    Ok(warnings) => {
+        for warning in warnings {
+            logger.warn(&warning);
+        }
+    }
+    Err(error) => {
+        let msg = error.to_string();
         logger.error(&msg);
         write_start_result(&paths, foreground, false, logger.lines, Some(msg.clone()));
         return Err(msg);
     }
+}
 
     // 3. تشغيل بث Wi-Fi Direct SoftAP
     logger.log(format!("Starting Wi-Fi Direct AP '{}'...", cfg.ssid));
