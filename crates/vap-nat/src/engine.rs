@@ -393,13 +393,10 @@ fn run_outbound_loop(
                 response_addr.layer = WINDIVERT_LAYER_NETWORK as u8;
                 set_inbound_address(&mut response_addr);
 
-                if net_handle
-                    .send(&response[..response_len], &response_addr)
-                    .is_err()
-                {
-                    continue;
-                }
-                continue;
+if !net_handle.send(&response[..response_len], &response_addr) {
+    continue;
+}
+continue;
             }
             _ => continue,
         }
@@ -612,8 +609,7 @@ fn handle_translation_failure(
     let mut response_addr = WinDivertAddress::default();
     response_addr.layer = WINDIVERT_LAYER_NETWORK as u8;
     set_inbound_address(&mut response_addr);
-    match handle.send(&response, &response_addr) {
-        Ok(sent) if sent == response.len() => {}
-        _ => {}
-    }
+    if !handle.send(&response, &response_addr) {
+    eprintln!("[WARN] failed to send rejection to client");
+}
 }
