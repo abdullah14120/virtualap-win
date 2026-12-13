@@ -16,10 +16,9 @@ use crate::ffi::{
     WinDivertAddress, WinDivertHandle, WinDivertLib, WINDIVERT_LAYER_NETWORK,
     WINDIVERT_LAYER_NETWORK_FORWARD,
 };
-use crate::packet::{
-    clamp_tcp_mss, parse_ipv4, parse_l4, rewrite_icmp_error_inner, set_dst_ip, set_dst_port,
-    set_icmp_echo_id, set_src_ip, set_src_port, set_ttl, L4Info, NatProto, TCP_FLAG_FIN,
-    TCP_FLAG_RST,
+use crate::responses::{
+    build_icmp_port_unreachable, build_tcp_reset, rewrite_outbound_icmp_error,
+    ResponseRateLimiter,
 };
 use crate::table::{
     ClientTrafficSnapshot, NatTable, OutboundKey, NAT_PORT_END, NAT_PORT_START,
@@ -139,32 +138,45 @@ impl NatEngine {
         }
 
         // خيط 3: الصيانة الدورية (تحديث ذاكرة ARP وتنظيف جلسات الـ NAT الخاملة)
-        {
-            let table_c = Arc::clone(&table);
-            let arp_c = Arc::clone(&arp_cache);
-            let stop_c = Arc::clone(&stop_flag);
-            let ap_if_index = cfg.ap_if_index;
-            let gateway = cfg.gateway;
+// خيط 3: الصيانة الدورية (تحديث ذاكرة ARP وتنظيف جلسات الـ NAT الخاملة)
+{
+    let table_c = Arc::clone(&table);
+    let arp_c = Arc::clone(&arp_cache);
+    let leases_c = Arc::clone(&leases);
+    let stop_c = Arc::clone(&stop_flag);
+    let ap_if_index = cfg.ap_if_index;
+    let gateway = cfg.gateway;
 
-            threads.push(
-                thread::Builder::new()
-                    .name("vap-nat-maint".into())
-                    .spawn(move || {
-                        let mut last_reap = Instant::now();
-                        while !stop_c.load(Ordering::Relaxed) {
-                            thread::sleep(Duration::from_secs(2));
-                            if stop_c.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            refresh_arp_cache(ap_if_index, gateway, &arp_c);
-                            if last_reap.elapsed() >= Duration::from_secs(15) {
-                                table_c.reap_expired();
-                                last_reap = Instant::now();
-                            }
-                        }
-                    })?,
-            );
-        }
+    threads.push(
+        thread::Builder::new()
+            .name("vap-nat-maint".into())
+            .spawn(move || {
+                let mut last_reap = Instant::now();
+                while !stop_c.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_secs(2));
+                    if stop_c.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    refresh_arp_cache(ap_if_index, gateway, &arp_c);
+                    if last_reap.elapsed() >= Duration::from_secs(15) {
+                        let active_leases: std::collections::HashSet<Ipv4Addr> = leases_c
+                            .read()
+                            .map(|leases| {
+                                leases
+                                    .active_clients()
+                                    .into_iter()
+                                    .filter_map(|client| client.ip)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+
+                        table_c.reap_expired(&active_leases);
+                        last_reap = Instant::now();
+                    }
+                }
+            })?,
+    );
+}
 
         Ok(Self {
             stop_flag,
@@ -256,6 +268,7 @@ fn run_outbound_loop(
 ) {
     let mut buf = vec![0u8; MAX_PACKET_SIZE];
     let mut addr = WinDivertAddress::default();
+    let mut response_limiter = ResponseRateLimiter::default();
 
     while !stop_flag.load(Ordering::Relaxed) {
         let len = match fwd_handle.recv(&mut buf, &mut addr) {
@@ -269,17 +282,14 @@ fn run_outbound_loop(
             continue;
         };
 
-        // 1. فرض قوائم الحظر والسماح (MAC Policy) في المسار السريع
         if !is_client_ip_permitted(ip.src_ip, &leases, &policy, &arp_cache) {
-            continue; // Drop فوري
+            continue;
         }
 
-        // 2. قراءة الـ Upstream الحالي؛ عند None يعمل وضع Kill-Switch بإسقاط الحزمة
         let Some(up) = upstream.read().ok().and_then(|g| g.clone()) else {
             continue;
         };
 
-        // 3. تنفيذ SNAT حسب البروتوكول + TCP MSS Clamping
         let Some(l4) = parse_l4(pkt, &ip) else {
             continue;
         };
@@ -299,6 +309,13 @@ fn run_outbound_loop(
                     remote_port: dst_port,
                 };
                 let Some(mapped_port) = table.translate_outbound(key, up.ipv4, closing, len) else {
+                    handle_translation_failure(
+                        &net_handle,
+                        pkt,
+                        &l4,
+                        &mut response_limiter,
+                        "NAT TCP port range exhausted",
+                    );
                     continue;
                 };
                 set_src_ip(pkt, up.ipv4);
@@ -314,6 +331,13 @@ fn run_outbound_loop(
                     remote_port: dst_port,
                 };
                 let Some(mapped_port) = table.translate_outbound(key, up.ipv4, false, len) else {
+                    handle_translation_failure(
+                        &net_handle,
+                        pkt,
+                        &l4,
+                        &mut response_limiter,
+                        "NAT UDP port range exhausted",
+                    );
                     continue;
                 };
                 set_src_ip(pkt, up.ipv4);
@@ -331,20 +355,59 @@ fn run_outbound_loop(
                     remote_port: 0,
                 };
                 let Some(mapped_id) = table.translate_outbound(key, up.ipv4, false, len) else {
+                    handle_translation_failure(
+                        &net_handle,
+                        pkt,
+                        &l4,
+                        &mut response_limiter,
+                        "NAT ICMP identifier range exhausted",
+                    );
                     continue;
                 };
                 set_src_ip(pkt, up.ipv4);
                 set_icmp_echo_id(pkt, ip.ihl, mapped_id);
             }
+            L4Info::IcmpErrorEmbedded { .. } => {
+                let mut response = pkt.to_vec();
+                let gateway_ip = ip.dst_ip;
+
+                let Some(response_len) = rewrite_outbound_icmp_error(
+                    &mut response,
+                    gateway_ip,
+                    up.ipv4,
+                    cfg.ttl_fix,
+                    |proto, client_ip, client_port, remote_ip, remote_port| {
+                        table.lookup_outbound_embedded(
+                            proto,
+                            client_ip,
+                            client_port,
+                            remote_ip,
+                            remote_port,
+                        )
+                    },
+                ) else {
+                    continue;
+                };
+
+                let mut response_addr = WinDivertAddress::default();
+                response_addr.layer = WINDIVERT_LAYER_NETWORK as u8;
+                set_inbound_address(&mut response_addr);
+
+                if net_handle
+                    .send(&response[..response_len], &response_addr)
+                    .is_err()
+                {
+                    continue;
+                }
+                continue;
+            }
             _ => continue,
         }
 
-        // 4. تطبيق تعديل TTL (-T 1)
         if cfg.ttl_fix {
             set_ttl(pkt, cfg.ttl_value);
         }
 
-        // 5. إعادة حساب جميع الـ Checksums وحقن الحزمة صادرة عبر محول الـ Upstream المختار
         let mut out_addr = WinDivertAddress::new_outbound(up.if_index);
         lib.calc_checksums(pkt, &mut out_addr);
         let _ = net_handle.send(pkt, &out_addr);
@@ -510,5 +573,47 @@ fn sync_dns_upstream(dns_upstream: &SharedDnsUpstream, active: Option<&ActiveUps
             Some(up) => DnsUpstreamBind::Active(Some(up.ipv4)),
             None => DnsUpstreamBind::Disconnected,
         };
+    }
+}
+
+/// في WinDivert 2.2، الحزمة التي يرسلها مضيف NAT إلى العميل تغادر عبر
+/// محول نقطة الاتصال فتكون Outbound على طبقة NETWORK، حتى لو كانت استجابة
+/// لاتصال بدأه العميل. لا نستخدم WINDIVERT_LAYER_NETWORK_FORWARD هنا لأن
+/// الحزمة منشأة محليًا (مضيف NAT) وليست معاد توجيهها.
+fn set_inbound_address(address: &mut WinDivertAddress) {
+    address.flags |= crate::ffi::FLAG_OUTBOUND;
+}
+
+fn handle_translation_failure(
+    handle: &WinDivertHandle,
+    packet: &[u8],
+    original_l4: &L4Info,
+    limiter: &mut ResponseRateLimiter,
+    reason: &str,
+) {
+    if !limiter.allow(Instant::now()) {
+        return;
+    }
+
+    eprintln!("[WARN] {reason}; sending rate-limited rejection to client");
+
+    let mut response = packet.to_vec();
+    let valid = match original_l4 {
+        L4Info::Tcp { .. } => build_tcp_reset(&mut response),
+        L4Info::Udp { .. } | L4Info::IcmpEcho { icmp_type: 8, .. } => {
+            build_icmp_port_unreachable(&mut response)
+        }
+        _ => false,
+    };
+    if !valid {
+        return;
+    }
+
+    let mut response_addr = WinDivertAddress::default();
+    response_addr.layer = WINDIVERT_LAYER_NETWORK as u8;
+    set_inbound_address(&mut response_addr);
+    match handle.send(&response, &response_addr) {
+        Ok(sent) if sent == response.len() => {}
+        _ => {}
     }
 }
