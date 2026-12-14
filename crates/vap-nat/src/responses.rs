@@ -9,14 +9,9 @@ const ICMP_PORT_UNREACHABLE: u8 = 3;
 
 /// خمس استجابات كحد أقصى في الثانية لكل خيط NAT.
 /// غرضها تشخيص الفشل، وليس الرد على كل حزمة زائدة.
+#[derive(Default)]
 pub struct ResponseRateLimiter {
     next_allowed: Option<Instant>,
-}
-
-impl Default for ResponseRateLimiter {
-    fn default() -> Self {
-        Self { next_allowed: None }
-    }
 }
 
 impl ResponseRateLimiter {
@@ -46,19 +41,20 @@ pub fn build_tcp_reset(packet: &mut Vec<u8>) -> bool {
 
     let original_ttl = packet[8];
     let mut response = header_only(packet, ip.ihl, 6);
-    response[ip.ihl + 2..ip.ihl + 4].copy_from_slice(&dst_port.to_be_bytes());
-    response[ip.ihl + 4..ip.ihl + 6].copy_from_slice(&src_port.to_be_bytes());
+    response.resize(ip.ihl + 20, 0);
+
+    response[ip.ihl..ip.ihl + 2].copy_from_slice(&dst_port.to_be_bytes());
+    response[ip.ihl + 2..ip.ihl + 4].copy_from_slice(&src_port.to_be_bytes());
     response[ip.ihl + 12] = 5 << 4;
     response[ip.ihl + 13] = TCP_FLAG_RST;
     response[ip.ihl + 16..ip.ihl + 18].copy_from_slice(&[0, 0]);
 
-  
-let total_len = response.len() as u16;
-write_u16(&mut response, 2, total_len);
+    let total_len = response.len() as u16;
+    write_u16(&mut response, 2, total_len);
     response[4..8].fill(0);
-    response[8] = original_ttl.min(64).max(1);
-    finish_l4_checksum(&mut response, ip.ihl, 6);
-    finish_ipv4_checksum(&mut response, ip.ihl);
+    response[8] = original_ttl.clamp(1, 64);
+    finish_l4_checksum(&mut response, 0, 6);
+    finish_ipv4_checksum(&mut response, 0);
     *packet = response;
     true
 }
@@ -79,7 +75,7 @@ pub fn build_icmp_port_unreachable(packet: &mut Vec<u8>) -> bool {
 
     let mut response = header_only(packet, ip.ihl, 1);
     response[4..8].fill(0);
-    response[8] = original_ttl.min(64).max(1);
+    response[8] = original_ttl.clamp(1, 64);
 
     response.resize(ip.ihl + 8, 0);
     let icmp_offset = ip.ihl;
@@ -93,10 +89,10 @@ pub fn build_icmp_port_unreachable(packet: &mut Vec<u8>) -> bool {
     let embedded_offset = icmp_offset + 8;
     finish_embedded_checksums(&mut response, embedded_offset);
 
-let total_len = response.len() as u16;
-write_u16(&mut response, 2, total_len);
+    let total_len = response.len() as u16;
+    write_u16(&mut response, 2, total_len);
     finish_icmp_checksum(&mut response, icmp_offset);
-    finish_ipv4_checksum(&mut response, ip.ihl);
+    finish_ipv4_checksum(&mut response, 0);
     *packet = response;
     true
 }
@@ -154,6 +150,9 @@ where
     // بعض مصادر ICMP تترك checksum داخل الرسالة المضمّنة غير مكتملة.
     finish_embedded_checksums(packet, inner_offset);
 
+    // تحديث عنوان المصدر المضمّن أولاً ليُحسب ضمن L4 pseudo-header.
+    packet[inner_offset + 12..inner_offset + 16].copy_from_slice(&upstream_ip.octets());
+
     match inner_proto {
         NatProto::Tcp | NatProto::Udp => {
             write_u16(packet, inner_offset + inner_ihl, mapped_port);
@@ -165,16 +164,16 @@ where
         }
     }
 
-    packet[inner_offset + 12..inner_offset + 16].copy_from_slice(&upstream_ip.octets());
     finish_ipv4_checksum(packet, inner_offset);
 
     packet[12..16].copy_from_slice(&gateway_ip.octets());
     packet[16..20].copy_from_slice(&inner_dst_ip.octets());
     if ttl_fix {
+        set_ttl(packet, 64);
     }
 
     finish_icmp_checksum(packet, outer.ihl);
-    finish_ipv4_checksum(packet, outer.ihl);
+    finish_ipv4_checksum(packet, 0);
     Some(packet.len())
 }
 
@@ -184,6 +183,9 @@ fn header_only(packet: &[u8], ihl: usize, protocol: u8) -> Vec<u8> {
     result[6..8].fill(0);
     result[9] = protocol;
     result[10..12].fill(0);
+    // عكس عنوان المصدر والوجهة لإعادة الرد إلى العميل.
+    result[12..16].copy_from_slice(&packet[16..20]);
+    result[16..20].copy_from_slice(&packet[12..16]);
     result
 }
 
@@ -192,7 +194,10 @@ fn icmp_embedded_transport_len(l4: &[u8], protocol: u8) -> usize {
         6 if l4.len() >= 20 => {
             // يحتاج حساب TCP Checksum إلى الترويسة الكاملة، حتى لو كانت أكبر من 8 بايت.
             let data_offset = ((l4[12] >> 4) as usize) * 4;
-            (20..=l4.len()).contains(&data_offset).then_some(data_offset).unwrap_or(20)
+            (20..=l4.len())
+                .contains(&data_offset)
+                .then_some(data_offset)
+                .unwrap_or(20)
         }
         17 if l4.len() >= 8 => 8,
         1 if l4.len() >= 8 => 8,
@@ -263,7 +268,11 @@ fn finish_l4_checksum(packet: &mut [u8], ip_offset: usize, protocol: u8) {
         sum += (last as u32) << 8;
     }
 
-    write_u16(packet, checksum_offset, fold_checksum(sum));
+    let mut checksum = fold_checksum(sum);
+    if protocol == 17 && checksum == 0 {
+        checksum = 0xffff;
+    }
+    write_u16(packet, checksum_offset, checksum);
 }
 
 fn pseudo_header_sum(ip: ParsedIpv4, transport_len: u32) -> u32 {
@@ -321,7 +330,7 @@ mod tests {
         packet[12..16].copy_from_slice(&[192, 168, 42, 20]);
         packet[16..20].copy_from_slice(&[93, 184, 216, 34]);
         packet[20..22].copy_from_slice(&51_000u16.to_be_bytes());
-        packet[24..26].copy_from_slice(&443u16.to_be_bytes());
+        packet[22..24].copy_from_slice(&443u16.to_be_bytes());
         packet[32] = 5 << 4;
         packet[33] = 0x02;
         packet
@@ -359,7 +368,12 @@ mod tests {
             }
         ));
         assert_eq!(internet_checksum(&packet[..20]), 0);
-        assert_eq!(internet_checksum(&packet[20..]), 0);
+
+        let mut tcp_sum = pseudo_header_sum(ip, (packet.len() - ip.ihl) as u32);
+        for chunk in packet[ip.ihl..].chunks_exact(2) {
+            tcp_sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+        }
+        assert_eq!(fold_checksum(tcp_sum), 0);
     }
 
     #[test]
@@ -376,9 +390,14 @@ mod tests {
 
         assert!(build_icmp_port_unreachable(&mut packet));
         assert_eq!(packet.len(), 56);
+        assert_eq!(&packet[12..16], &[8, 8, 8, 8]);
+        assert_eq!(&packet[16..20], &[192, 168, 42, 20]);
         assert_eq!(packet[20], 3);
         assert_eq!(packet[21], 3);
-        assert_eq!(&packet[28..48], &vec![0u8; 20][..]);
+        assert_eq!(packet[28], 0x45);
+        assert_eq!(&packet[40..44], &[192, 168, 42, 20]);
+        assert_eq!(&packet[44..48], &[8, 8, 8, 8]);
+        assert_eq!(internet_checksum(&packet[28..48]), 0);
         assert_eq!(internet_checksum(&packet[20..]), 0);
         assert_eq!(internet_checksum(&packet[..20]), 0);
     }
