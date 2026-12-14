@@ -171,7 +171,6 @@ where
     packet[12..16].copy_from_slice(&gateway_ip.octets());
     packet[16..20].copy_from_slice(&inner_dst_ip.octets());
     if ttl_fix {
-        set_ttl(packet, outer.ihl, 64);
     }
 
     finish_icmp_checksum(packet, outer.ihl);
