@@ -134,7 +134,6 @@ where
         .try_into()
         .ok()?;
     let client_ip = Ipv4Addr::from(octets);
-    );
     if client_ip != outer.dst_ip {
         return None;
     }
