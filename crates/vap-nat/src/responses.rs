@@ -52,7 +52,9 @@ pub fn build_tcp_reset(packet: &mut Vec<u8>) -> bool {
     response[ip.ihl + 13] = TCP_FLAG_RST;
     response[ip.ihl + 16..ip.ihl + 18].copy_from_slice(&[0, 0]);
 
-    write_u16(&mut response, 2, response.len() as u16);
+  
+let total_len = response.len() as u16;
+write_u16(&mut response, 2, total_len);
     response[4..8].fill(0);
     response[8] = original_ttl.min(64).max(1);
     finish_l4_checksum(&mut response, ip.ihl, 6);
@@ -91,7 +93,8 @@ pub fn build_icmp_port_unreachable(packet: &mut Vec<u8>) -> bool {
     let embedded_offset = icmp_offset + 8;
     finish_embedded_checksums(&mut response, embedded_offset);
 
-    write_u16(&mut response, 2, response.len() as u16);
+let total_len = response.len() as u16;
+write_u16(&mut response, 2, total_len);
     finish_icmp_checksum(&mut response, icmp_offset);
     finish_ipv4_checksum(&mut response, ip.ihl);
     *packet = response;
