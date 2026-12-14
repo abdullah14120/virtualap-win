@@ -129,10 +129,11 @@ where
         return None;
     }
 
-    let client_ip = Ipv4Addr::from(
-        packet[inner_offset + 12..inner_offset + 16]
-            .try_into()
-            .ok()?,
+    let octets: [u8; 4] = packet
+        .get(inner_offset + 12..inner_offset + 16)?
+        .try_into()
+        .ok()?;
+    let client_ip = Ipv4Addr::from(octets);
     );
     if client_ip != outer.dst_ip {
         return None;
