@@ -200,6 +200,20 @@ impl LeaseTable {
         self.by_ip.get(&ip).copied()
     }
 
+    /// إرجاع قائمة العملاء ذوي الإيجارات النشطة (غير المنتهية) حالياً
+    pub fn active_clients(&self) -> Vec<ClientInfo> {
+        let now = Instant::now();
+        self.by_mac
+            .values()
+            .filter(|rec| rec.expires_at > now)
+            .map(|rec| ClientInfo {
+                mac: rec.mac,
+                ip: Some(rec.ip),
+                hostname: rec.hostname.clone(),
+            })
+            .collect()
+    }
+
     /// دمج جدول الإيجار مع جدول ARP الحي لإخراج قائمة `clients` بدقة (بما في ذلك الأجهزة بـ Static IP)
     pub fn export_clients(&self, arp_entries: &[ArpEntry], policy: &MacPolicy) -> Vec<ClientInfo> {
         let mut by_mac: HashMap<MacAddr, ClientInfo> = HashMap::new();
